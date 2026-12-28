@@ -3,11 +3,14 @@ import * as db from './db';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 export type AiLang = 'ru' | 'en' | 'orig';
+export type AiProvider = 'gemini' | 'openai' | 'claude';
 export type UiLang = 'system' | 'ru' | 'en' | 'uk';
 
 export interface Settings {
   theme: ThemePref;
   aiEnabled: boolean;
+  /** Who writes descriptions. 'openai' / 'claude' only work with the user's own key. */
+  aiProvider: AiProvider;
   aiVision: boolean;      // send preview image to Gemini when the caption is weak
   aiLang: AiLang;
   defaultBoardId: number | null; // null = AI decides
@@ -25,7 +28,7 @@ export interface Settings {
 }
 
 export const DEFAULTS: Settings = {
-  theme: 'system', aiEnabled: true, aiVision: true, aiLang: 'ru', defaultBoardId: null,
+  theme: 'system', aiEnabled: true, aiProvider: 'gemini', aiVision: true, aiLang: 'ru', defaultBoardId: null,
   returnDelay: 2, remOn: true, remHour: 19, remEveryDays: 2, remAgeDays: 7,
   igConnected: false, igUserId: null,
   uiLang: 'system', updAuto: true, updLastCheck: 0, updSkipVersion: null,

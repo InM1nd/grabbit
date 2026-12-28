@@ -10,6 +10,8 @@ _Обновлено / Updated: 2026-10-29 · версия приложения 1
 
 **Свой ключ Gemini (необязательно).** Если ты укажешь свой ключ, он хранится в защищённом хранилище телефона, а запросы идут напрямую в Google, минуя прокси.
 
+**Свой ключ ChatGPT или Claude (необязательно).** Если выбрать в настройках ChatGPT или Claude, ключ тоже хранится в защищённом хранилище телефона, а тексты и картинки постов для описания идут напрямую в OpenAI или Anthropic и обрабатываются по их условиям. Поиск по смыслу и похожие посты по-прежнему используют Gemini: для них текст поста (заголовок, описание, заметка, теги) отправляется через прокси Grabbit или с твоим ключом Gemini.
+
 **Вход в Instagram (необязательно).** Нужен только для чтения закрытых постов; публичные читаются без входа. Вход происходит на официальной странице instagram.com во встроенном браузере. Мы не видим и не получаем пароль. Cookie сессии хранятся только в браузере приложения на телефоне и используются только для загрузки постов, которые ты сам сохранил. Кнопка «Выйти из Instagram» в настройках удаляет cookie и данные браузера приложения.
 
 **Прочее.** Нет рекламы, аналитики и трекеров. Уведомления — локальные. Проверка обновлений обращается к GitHub Releases. Удаление приложения удаляет все его данные.
@@ -24,6 +26,8 @@ _Обновлено / Updated: 2026-10-29 · версия приложения 1
 **AI via the Grabbit proxy.** To generate titles, descriptions, tags and semantic search, the app sends the post text (title, description, your note) and — when text is scarce or you attached a screenshot — the post image/screenshot to our proxy (`grabbit-ai-proxy.vercel.app`, hosted on Vercel). The proxy forwards it to Google Gemini and returns the answer. A random device ID (UUID created on first launch) is sent along, used only for daily limits. The proxy does not store texts or images; only per-ID daily request counters are kept. Google processes the data under the Gemini API terms.
 
 **Your own Gemini key (optional).** If you set one, it is kept in the phone's secure storage and requests go directly to Google, bypassing the proxy.
+
+**Your own ChatGPT or Claude key (optional).** If you select ChatGPT or Claude in Settings, that key is also kept in the phone's secure storage, and post text and images go directly to OpenAI or Anthropic for descriptions, under their terms. Semantic search and similar posts still use Gemini: the post text (title, description, note, tags) is sent for them through the Grabbit proxy or with your Gemini key.
 
 **Instagram login (optional).** Only needed to read private posts; public posts work without it. You log in on the official instagram.com page in an in-app web view. We never see or receive your password. Session cookies stay only in the app's web view on your phone and are used only to load posts you saved. "Log out of Instagram" in Settings deletes the cookies and the app's web data.
 

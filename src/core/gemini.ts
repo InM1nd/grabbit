@@ -1,7 +1,12 @@
 /** Where Gemini requests go: the user's own key (direct) or the Grabbit proxy (anonymous device ID + daily limit). */
 export const GEMINI_DIRECT = 'https://generativelanguage.googleapis.com/v1beta';
 
-export interface GeminiAuthObj { key?: string; proxyUrl?: string; deviceId?: string }
+export type OwnProvider = 'openai' | 'claude';
+export interface GeminiAuthObj {
+  key?: string; proxyUrl?: string; deviceId?: string;
+  /** The user's ChatGPT/Claude key: writes descriptions instead of Gemini. Embeddings always stay on Gemini. */
+  llm?: { provider: OwnProvider; key: string };
+}
 /** A bare string is treated as an own API key (back-compat for scripts/tests). */
 export type GeminiAuth = string | GeminiAuthObj;
 
@@ -10,6 +15,11 @@ const norm = (a: GeminiAuth): GeminiAuthObj => (typeof a === 'string' ? { key: a
 export function canUseGemini(a: GeminiAuth): boolean {
   const x = norm(a);
   return !!(x.key || (x.proxyUrl && x.deviceId));
+}
+
+/** Descriptions and sorting work with any provider; embeddings need canUseGemini(). */
+export function canAnalyze(a: GeminiAuth): boolean {
+  return !!norm(a).llm || canUseGemini(a);
 }
 
 /** Build the request URL + headers for a path like `models/gemini-x:generateContent`. Own key wins over the proxy. */
@@ -21,12 +31,15 @@ export function geminiTarget(a: GeminiAuth, path: string): { url: string; header
   return null;
 }
 
-/** The proxy's own daily limit (not Gemini's per-model quota): retrying another model won't help. */
-export function proxyLimitInfo(status: number, body: string): { scope: 'device' | 'global'; retryAfterSec: number } | null {
+/** 'burst' = too many requests this minute; the others last until the daily reset. */
+export type LimitScope = 'device' | 'global' | 'burst';
+
+/** The proxy's own limit (not Gemini's per-model quota): retrying another model won't help. */
+export function proxyLimitInfo(status: number, body: string): { scope: LimitScope; retryAfterSec: number } | null {
   if (status !== 429) return null;
   try {
     const e = JSON.parse(body)?.error;
-    if (e?.reason === 'GRABBIT_LIMIT') return { scope: e.scope === 'global' ? 'global' : 'device', retryAfterSec: Number(e.retryAfterSec) || 3600 };
+    if (e?.reason === 'GRABBIT_LIMIT') return { scope: e.scope === 'global' || e.scope === 'burst' ? e.scope : 'device', retryAfterSec: Number(e.retryAfterSec) || 3600 };
   } catch {}
   return null;
 }

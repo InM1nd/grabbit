@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Post } from '../db';
 import type { ResortProgress, ResortResult } from '../processor';
+import { inboxQueue } from '../core/boardView';
 import { useColors } from '../theme';
 import { t } from '../i18n';
 
@@ -27,7 +28,7 @@ export function MiscSorter({ posts, onSort, onDone }: {
     setProg(null);
     if (!r) return onDone(t('Не удалось разобрать — попробуй позже'));
     const parts = [r.moved ? t('Разложил по доскам: {n}', { n: r.moved }) : t('Новых мест не нашлось')];
-    if (r.noAi) return onDone(t('Нет ключа Gemini в сборке'));
+    if (r.noAi) return onDone(t('ИИ недоступен. Проверь ключ в настройках'), r);
     if (r.waiting) parts.push(t('Недостаточно данных: {n}', { n: r.waiting }));
     if (r.limited) parts.push(t('Достигнут лимит ИИ'));
     else if (r.left) parts.push(t('ещё {n} — нажми снова', { n: r.left }));
@@ -60,6 +61,36 @@ export function MiscSorter({ posts, onSort, onDone }: {
       {waiting > 0 && !prog && (
         <Text style={[styles.note, { color: c.faint }]}>{t('Закрытых постов: {n} — добавь скриншот или заметку, и они разложатся сами', { n: waiting })}</Text>
       )}
+    </View>
+  );
+}
+
+/** Inbox card: one tap sends every post to the AI queue; progress is the queue itself, so it survives closing the app. */
+export function InboxSorter({ posts, onSort }: { posts: Post[]; onSort: () => Promise<void> }) {
+  const c = useColors();
+  const [busy, setBusy] = useState(false);
+  const { active, parked, reason } = inboxQueue(posts);
+  if (!posts.length) return null;
+  const working = busy || active > 0;
+  const run = async () => { setBusy(true); try { await onSort(); } finally { setBusy(false); } };
+  return (
+    <View style={[styles.card, { backgroundColor: c.card }]}>
+      <View style={styles.row}>
+        <View style={[styles.icon, { backgroundColor: c.accentSoft }]}><Ionicons name="sparkles" size={18} color={c.accent} /></View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.title, { color: c.text }]}>{working ? t('Раскладываю по доскам…') : t('Автосортировка')}</Text>
+          <Text style={[styles.sub, { color: c.sub }]}>
+            {working ? t('Осталось: {n}', { n: active || posts.length }) : t('ИИ опишет все посты и сам выберет доску каждому')}
+          </Text>
+        </View>
+        {working ? <ActivityIndicator color={c.accent} /> : (
+          <Pressable onPress={() => { void run(); }} accessibilityRole="button" accessibilityLabel={t('Распределить по доскам')}
+            style={({ pressed }) => [styles.btn, { backgroundColor: c.chipActive, opacity: pressed ? 0.8 : 1 }]}>
+            <Text style={[styles.btnText, { color: c.onChipActive }]}>{t('Разложить все')}</Text>
+          </Pressable>
+        )}
+      </View>
+      {parked > 0 && <Text style={[styles.note, { color: c.sub }]}>{t('Отложено: {n}', { n: parked })}{reason ? ` · ${reason}` : ''}</Text>}
     </View>
   );
 }

@@ -26,6 +26,7 @@ test('device id looks like a uuid v4 and is unique', () => {
 
 test('proxy 429 is told apart from Gemini quota 429', () => {
   assert.deepEqual(proxyLimitInfo(429, JSON.stringify({ error: { reason: 'GRABBIT_LIMIT', scope: 'device', retryAfterSec: 99 } })), { scope: 'device', retryAfterSec: 99 });
+  assert.equal(proxyLimitInfo(429, JSON.stringify({ error: { reason: 'GRABBIT_LIMIT', scope: 'burst', retryAfterSec: 30 } }))?.scope, 'burst');
   assert.equal(proxyLimitInfo(429, JSON.stringify({ error: { message: 'quota' } })), null);
   assert.equal(proxyLimitInfo(500, '{}'), null);
 });

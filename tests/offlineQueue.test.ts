@@ -11,7 +11,7 @@ const harness = String.raw`
 const { DatabaseSync } = require('node:sqlite');
 const sqlite = new DatabaseSync(process.env.GRABBIT_QUEUE_TEST_DB);
 let connected = true, reachable = true, metadataCalls = 0, aiCalls = 0;
-let dropDuringMetadata = false, dropDuringAi = false, failAi = false, aiEnabled = false;
+let dropDuringMetadata = false, dropDuringAi = false, failAi = false, aiEnabled = false, hasAi = true, aiError = null;
 const stub = (name, exports) => {
   const id = require.resolve(name);
   require.cache[id] = { id, filename: id, loaded: true, exports };
@@ -32,11 +32,12 @@ stub('./src/settings.ts', { loadSettings: async () => {}, getSettings: () => ({ 
 stub('./src/i18n.ts', { t: s => s, getLang: () => 'ru' });
 stub('./src/igSession.ts', { igLoaderReady: () => false });
 stub('./src/aiAuth.ts', { aiMode: () => 'proxy', getGeminiAuth: async () => ({}) });
-stub('./src/core/gemini.ts', { canUseGemini: () => true });
+stub('./src/core/gemini.ts', { canUseGemini: () => hasAi, canAnalyze: () => hasAi });
 const realAi = require('./src/core/ai.ts');
 stub('./src/core/ai.ts', { ...realAi, analyzePost: async () => {
   aiCalls++;
   if (dropDuringAi) { connected = false; throw new Error('network interrupted'); }
+  if (aiError) throw aiError(realAi.AiError);
   if (failAi) throw new Error('upstream unavailable');
   return { title: 'Restored title', summary: 'Available after reconnect', tags: [], choice: { kind: 'misc', reason: 'forced', confidence: 0 } };
 } });
@@ -50,7 +51,7 @@ stub('./src/core/metadata.ts', { fetchMetadata: async url => {
 const realEmbed = require('./src/core/embed.ts');
 stub('./src/core/embed.ts', { ...realEmbed, embedTexts: async texts => texts.map(() => Array(256).fill(0)) });
 const db = require('./src/db.ts');
-const { saveShared, processQueue } = require('./src/processor.ts');
+const { saveShared, processQueue, resortMisc, sortInbox, startQueue } = require('./src/processor.ts');
 const assert = require('node:assert/strict');
 (async () => {
 `;
@@ -176,5 +177,101 @@ test('unknown connectivity allows a request and online failures keep the existin
     const stopped = await db.getPost(failing.id);
     assert.equal(stopped.status, 'error'); assert.equal(stopped.attempts, 12);
     assert.equal(stopped.lastError, 'upstream unavailable');
+  `));
+});
+
+test('posts failed by a build without AI access come back on start, in any UI language', () => {
+  withDatabase(database => runWorker(database, `
+    aiEnabled = true;
+    const messages = ['Нет ключа Gemini в сборке', 'No Gemini key in this build', 'Немає ключа Gemini у збірці', 'upstream unavailable'];
+    const ids = [];
+    for (const [i, last_error] of messages.entries()) {
+      const { id } = await saveShared('https://example.com/no-ai-' + i);
+      await db.updatePost(id, { status: 'error', last_error, meta_fetched: 1 });
+      ids.push(id);
+    }
+    hasAi = false;
+    await startQueue();
+    assert.equal((await db.getPost(ids[0])).status, 'error', 'still no AI: nothing to retry with');
+    hasAi = true;
+    await startQueue();
+    const posts = await Promise.all(ids.map(id => db.getPost(id)));
+    assert.deepEqual(posts.map(p => p.status), ['done', 'done', 'done', 'error']);
+    assert.ok(posts.slice(0, 3).every(p => p.boardId != null && p.summary));
+  `));
+});
+
+test('without AI access posts wait instead of failing', () => {
+  withDatabase(database => runWorker(database, `
+    aiEnabled = true; hasAi = false;
+    const { id } = await saveShared('https://example.com/waiting');
+    await processQueue(id);
+    const p = await db.getPost(id);
+    assert.equal(p.status, 'pending'); assert.ok(p.nextTryAt > Date.now()); assert.ok(p.lastError);
+  `));
+});
+
+test('inbox sort files failed, done and parked posts, and leaves posts on boards alone', () => {
+  withDatabase(database => runWorker(database, `
+    const ids = [];
+    for (const [i, fields] of [{ status: 'error', attempts: 12 }, { status: 'done' }, { next_try_at: Date.now() + 9e6 }].entries()) {
+      const { id } = await saveShared('https://example.com/inbox-' + i);
+      await db.updatePost(id, { meta_fetched: 1, ...fields });
+      ids.push(id);
+    }
+    const board = await db.getOrCreateBoard('Mine');
+    const kept = await saveShared('https://example.com/kept', null, null, { boardId: board });
+    await db.updatePost(kept.id, { status: 'done', meta_fetched: 1 });
+    assert.equal(await sortInbox(), 'ai-off');
+    aiEnabled = true; hasAi = false;
+    assert.equal(await sortInbox(), 'no-ai');
+    assert.equal(aiCalls, 0);
+    hasAi = true;
+    assert.equal(await sortInbox(), 'started');
+    await processQueue();
+    for (const id of ids) { const p = await db.getPost(id); assert.equal(p.status, 'done'); assert.notEqual(p.boardId, null); }
+    assert.equal((await db.getPost(kept.id)).boardId, board);
+    assert.equal(aiCalls, 3);
+  `));
+});
+
+test('a daily limit or a bad key parks the whole queue after one request and keeps attempts', () => {
+  withDatabase(database => runWorker(database, `
+    aiEnabled = true;
+    const ids = [];
+    for (let i = 0; i < 5; i++) {
+      const { id } = await saveShared('https://example.com/limit-' + i);
+      await db.updatePost(id, { meta_fetched: 1 });
+      ids.push(id);
+    }
+    for (const make of [E => new E('limit', true, 429, { scope: 'device', retryAfterSec: 600 }), E => new E('Claude: invalid x-api-key', false, 401)]) {
+      aiCalls = 0; aiError = make;
+      sqlite.exec('UPDATE posts SET next_try_at = 0');
+      await processQueue();
+      assert.equal(aiCalls, 1);
+      for (const id of ids) {
+        const p = await db.getPost(id);
+        assert.equal(p.status, 'pending'); assert.equal(p.attempts, 0); assert.ok(p.nextTryAt > Date.now()); assert.ok(p.lastError);
+      }
+    }
+  `));
+});
+
+test('Misc sort skips a refused post and stops on a bad key', () => {
+  withDatabase(database => runWorker(database, `
+    aiEnabled = true;
+    const misc = await db.miscBoardId();
+    const ids = [];
+    for (let i = 0; i < 2; i++) {
+      const { id } = await saveShared('https://example.com/misc-' + i, null, null, { boardId: misc, note: 'A note that is long enough to describe what this saved post is about' });
+      await db.updatePost(id, { status: 'done', meta_fetched: 1, description: 'text' });
+      ids.push(id);
+    }
+    aiError = E => aiCalls === 1 ? new E('refused', false) : new E('later', true);
+    const r = await resortMisc();
+    assert.equal(r.checked, 2); assert.equal(aiCalls, 2); assert.equal(r.noAi, undefined);
+    aiCalls = 0; aiError = E => new E('invalid x-api-key', false, 401);
+    assert.equal((await resortMisc()).noAi, true);
+    assert.equal(aiCalls, 1);
   `));
 });
