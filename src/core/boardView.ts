@@ -4,6 +4,15 @@ export function postsInBoard<T extends { boardId: number | null }>(posts: T[], v
   return posts.filter((post) => post.boardId === (view === 'inbox' ? null : view));
 }
 
+type QueuedPost = { status: string; nextTryAt: number; lastError: string | null };
+
+/** What the inbox card shows: posts being worked on now, posts parked until later, and why they are parked. */
+export function inboxQueue(posts: QueuedPost[], now = Date.now()) {
+  const pending = posts.filter((post) => post.status === 'pending');
+  const parked = pending.filter((post) => post.nextTryAt > now);
+  return { active: pending.length - parked.length, parked: parked.length, reason: parked.find((post) => post.lastError)?.lastError ?? null };
+}
+
 type BoardPost = { tags: string[]; openedAt: number | null; mark: string | null; status: string };
 
 export const topicKey = (tag: string) => tag.trim().replace(/^#/, '').toLowerCase();

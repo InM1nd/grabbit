@@ -3,12 +3,14 @@ import { BOARD_HINTS, miscName, type BoardLang } from './boards';
 import { buildTranslatePrompt, parseTranslations, resolveBoard, type AiBoard, type BoardChoice } from './sorting';
 import type { AiResult, Metadata } from './types';
 import { PLATFORM_LABEL } from './url';
-import { canUseGemini, geminiTarget, proxyLimitInfo, type GeminiAuth } from './gemini';
+import { canUseGemini, geminiTarget, proxyLimitInfo, type GeminiAuth, type LimitScope } from './gemini';
+import { llmAnswer, llmErrorInfo, llmRequest, LLM_NAME, type Llm } from './llm';
 
-// 3.5-flash: good quality + reliable on the free tier; the -latest aliases are fallbacks (3.8-flash often 503s under load).
 // Order = preference. Benchmarked 2026-10-28 (scripts/ai-bench.mts): gemini-flash-latest timed out 8/10 at 20 s,
 // gemini-3.5-flash hits free-tier 429/503 after a few calls a minute, the flash-lite models answer reliably.
-export const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite'];
+// Re-checked 2026-12-28 through the proxy with a real prompt: 3.5-flash gave 503, 504 and one answer in 11 s, flash-lite
+// answers in 1.3-2.2 s. It used to be first, so most posts lost a timeout and a unit of the daily limit on it.
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'];
 
 /** model -> epoch ms until which it is skipped (429 quota / 404 gone). */
 const cooldown = new Map<string, number>();
@@ -44,7 +46,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function _resetAiState() { cooldown.clear(); available = null; availableAt = 0; }
 
 export class AiError extends Error {
-  constructor(message: string, public retryable: boolean, public status?: number, public limit?: { scope: 'device' | 'global'; retryAfterSec: number }) { super(message); }
+  constructor(message: string, public retryable: boolean, public status?: number, public limit?: { scope: LimitScope; retryAfterSec: number }) { super(message); }
+  /** The key is wrong, blocked or out of money: no post will get through until the user acts. */
+  get keyProblem() { return [401, 402, 403].includes(this.status ?? 0) || (this.status === 400 && /api key/i.test(this.message)); }
 }
 
 export interface AiInput {
@@ -271,7 +275,48 @@ export async function analyzeDetailedText(text: string, source: DetailSource, au
   });
 }
 
+const parseJson = (s: string) => JSON.parse(s.replace(/^\s*```(?:json)?|```\s*$/g, '').trim());
+
+/** ChatGPT / Claude with the user's key: one model, so it gets a long timeout and one more try on a temporary failure. */
+async function generateWithLlm<T>(llm: Llm, prompt: string, image: AiInput['image'], budgetMs: number, accept: (parsed: any, model: string) => T | null): Promise<T> {
+  const name = LLM_NAME[llm.provider];
+  const deadline = Date.now() + budgetMs;
+  const { url, headers, body } = llmRequest(llm, prompt, SCHEMA, image);
+  const attempt = async (): Promise<T> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Math.min(30_000, Math.max(1000, deadline - Date.now())));
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
+      const txt = await r.text();
+      if (!r.ok) {
+        const { status, message } = llmErrorInfo(r.status, txt);
+        throw new AiError(`${name}: ${message}`, status === 408 || status === 409 || status === 429 || status >= 500, status);
+      }
+      const answer = llmAnswer(llm.provider, JSON.parse(txt));
+      if (answer.refused) throw new AiError(`${name}: отказ описывать пост`, false);
+      const parsed = parseJson(answer.text);
+      const res = parsed && typeof parsed === 'object' ? accept(parsed, answer.model) : null;
+      if (!res) throw new AiError(`${name}: пустой ответ`, true);
+      return res;
+    } catch (e: any) {
+      if (e instanceof AiError) throw e;
+      if (e instanceof SyntaxError) throw new AiError(`${name}: неполный ответ`, true);
+      throw new AiError(e?.name === 'AbortError' ? `Таймаут ${name}` : String(e?.message || e), true);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    return await attempt();
+  } catch (e) {
+    if (!(e as AiError).retryable || deadline - Date.now() < 5000) throw e;
+    await sleep(1500);
+    return attempt();
+  }
+}
+
 async function generateJson<T>(prompt: string, image: AiInput['image'], auth: GeminiAuth, timeoutMs: number, budgetMs: number, accept: (parsed: any, model: string) => T | null): Promise<T> {
+  if (typeof auth === 'object' && auth.llm) return generateWithLlm(auth.llm, prompt, image, budgetMs, accept);
   if (!canUseGemini(auth)) throw new AiError('Нет ключа Gemini', false);
   const started = Date.now();
   const input = { image };
@@ -324,7 +369,7 @@ async function generateJson<T>(prompt: string, image: AiInput['image'], auth: Ge
       const out = cand?.content?.parts?.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('') || '';
       let parsed: any;
       try {
-        parsed = JSON.parse(out.replace(/^\s*```(?:json)?|```\s*$/g, '').trim());
+        parsed = parseJson(out);
       } catch {
         transient.push(model);
         lastErr = new AiError(`Gemini: неполный ответ (${cand?.finishReason || 'пусто'})`, true);

@@ -43,7 +43,7 @@ Android-приложение (Expo SDK 57 / React Native, TypeScript) — орг
 Нужны Node 20+ (SQLite-тесты требуют Node 22.13+, на Node 20 они пропускаются), JDK 17 и Android SDK (platform 36, build-tools 36, NDK 27).
 ```bash
 npm install
-cp .env.example .env          # впиши GRABBIT_AI_PROXY_URL (или GEMINI_API_KEY для dev-сборки)
+cp .env.example .env          # необязательно: свой прокси или GEMINI_API_KEY для dev-сборки
 export $(grep -v '^#' .env | xargs)
 ```
 Ключ подписи положи в `keystore/` (см. `keystore/README.md`).
@@ -134,7 +134,10 @@ cd android && NODE_ENV=production ./gradlew assembleRelease
 # → android/app/build/outputs/apk/release/app-release.apk
 ```
 Пакет — `com.zabolotny.polka`, поэтому новая версия ставится поверх старой «Полки» (подпись та же).
-Ключ Gemini вшивается в APK (`extra.geminiApiKey`), так что APK нельзя публиковать открыто.
+Без переменных окружения сборка использует публичный прокси Grabbit. Если задан только `GEMINI_API_KEY`,
+он вшивается в APK (`extra.geminiApiKey`): такой APK нельзя публиковать открыто.
 
 ## Модель
-По умолчанию `gemini-3.5-flash`, запасные — `gemini-flash-lite-latest` и `gemini-flash-latest` (`src/core/ai.ts`).
+Порядок моделей Gemini — `GEMINI_MODELS` в `src/core/ai.ts`: сначала flash-lite, `gemini-3.5-flash` последняя.
+Со своим ключом описания может делать ChatGPT (`gpt-6-luna`) или Claude (`claude-haiku-5-5`), см. `src/core/llm.ts`.
+Эмбеддинги (поиск по смыслу, похожие посты) всегда считает Gemini: векторы разных моделей несравнимы.

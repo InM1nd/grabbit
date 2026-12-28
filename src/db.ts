@@ -432,6 +432,39 @@ export async function nextPendingPost(now = Date.now(), id?: number): Promise<Po
   return row ? rowToPost(row) : null;
 }
 
+/** What builds without any AI access (1.11.0, 1.11.1) stored in last_error, in each UI language. */
+const NO_AI_ERRORS = ['Нет ключа Gemini в сборке', 'No Gemini key in this build', 'Немає ключа Gemini у збірці'];
+
+/** Those posts were marked failed for good; put them back in the queue. */
+export async function requeueNoAiPosts(): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(`UPDATE posts SET status = 'pending', attempts = 0, next_try_at = 0, last_error = NULL
+    WHERE status = 'error' AND last_error IN (?, ?, ?)`, ...NO_AI_ERRORS);
+  if (r.changes) emitDataChanged();
+  return r.changes;
+}
+
+/** Queue every post without a board; closed ones are read again (except bare screenshots, which have no page). */
+export async function requeueInbox(): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(`UPDATE posts SET status = 'pending', attempts = 0, next_try_at = 0, last_error = NULL,
+    meta_fetched = CASE WHEN (meta_blocked = 1 OR unavailable = 1) AND url NOT LIKE 'grabbit://shot/%' THEN 0 ELSE meta_fetched END
+    WHERE board_id IS NULL`);
+  if (r.changes) emitDataChanged();
+  return r.changes;
+}
+
+/**
+ * AI is unavailable for everyone (limit, no access, bad key): park `id` and all posts that only wait for AI,
+ * instead of sending each one to be refused. Posts whose page was not read yet still get their preview first.
+ */
+export async function deferPending(id: number, until: number, reason: string) {
+  const db = await getDb();
+  await db.runAsync(`UPDATE posts SET next_try_at = ?, last_error = ?
+    WHERE status = 'pending' AND (id = ? OR (meta_fetched = 1 AND next_try_at < ?))`, until, reason, id, until);
+  emitDataChanged();
+}
+
 export async function boardExists(id: number): Promise<boolean> {
   const db = await getDb();
   return !!(await db.getFirstAsync('SELECT id FROM boards WHERE id = ?', id));

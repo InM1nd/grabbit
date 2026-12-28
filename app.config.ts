@@ -2,8 +2,10 @@ import type { ExpoConfig } from 'expo/config';
 
 // Personal app: the Gemini key is read from the build machine's env and baked into the bundle.
 // Release builds route AI through the Grabbit proxy (server/); the Gemini key is then NOT baked in.
-const aiProxyUrl = (process.env.GRABBIT_AI_PROXY_URL || '').trim();
-const geminiApiKey = aiProxyUrl ? '' : (process.env.GEMINI_API_KEY || '').trim();
+// The proxy URL is public and is the default: 1.11.0/1.11.1 were built without the variable and shipped with no AI at all.
+const devGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+const aiProxyUrl = (process.env.GRABBIT_AI_PROXY_URL || '').trim() || (devGeminiKey ? '' : 'https://grabbit-ai-proxy.vercel.app');
+const geminiApiKey = aiProxyUrl ? '' : devGeminiKey;
 // In-app updates (optional): a READ-ONLY fine-grained token for the private repo, or a public manifest URL.
 // Never put the push token here.
 const updateToken = (process.env.PINBOX_UPDATE_TOKEN || '').trim();
@@ -15,14 +17,14 @@ const config: ExpoConfig = {
   name: 'Grabbit',
   slug: 'polka',
   scheme: 'pinbox',
-  version: '1.11.1',
+  version: '1.11.2',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'automatic',
   backgroundColor: '#FFFFFF',
   android: {
     package: 'com.zabolotny.polka',
-    versionCode: 25,
+    versionCode: 26,
     adaptiveIcon: {
       backgroundColor: '#F8483E',
       foregroundImage: './assets/android-icon-foreground.png',

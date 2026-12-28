@@ -6,14 +6,21 @@ import { aiMode, ensureAiAuth, hasUserKey, setUserKey } from '../aiAuth';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { exportBackup, importBackup } from '../backup';
 import { GEMINI_MODELS } from '../core/ai';
+import { isKeyRejected, LLM_MODEL } from '../core/llm';
 import type { Board } from '../db';
 import { clearThumbCache, countInstagramUnavailable, processQueue, reprocessInstagramUnavailable, retryAllNow } from '../processor';
 import { ensurePermission, rescheduleReminder } from '../reminders';
-import { updateSettings, useSettings, type Settings } from '../settings';
+import { updateSettings, useSettings, type AiProvider, type Settings } from '../settings';
 import { useColors } from '../theme';
 import { checkForUpdate, currentVersion, downloadAndInstall, releasesPage, UpdateError, type UpdateInfo } from '../updater';
 import { ActionSheet, IconBtn } from './common';
 import { markReopenSettings, t } from '../i18n';
+
+const PROVIDERS: Record<AiProvider, { name: string; keysUrl: string; placeholder: string }> = {
+  gemini: { name: 'Gemini', keysUrl: 'https://aistudio.google.com/apikey', placeholder: 'AIza…' },
+  openai: { name: 'ChatGPT', keysUrl: 'https://platform.openai.com/api-keys', placeholder: 'sk-…' },
+  claude: { name: 'Claude', keysUrl: 'https://platform.claude.com/settings/keys', placeholder: 'sk-ant-…' },
+};
 
 interface Props {
   visible: boolean;
@@ -72,11 +79,18 @@ export function SettingsScreen({ visible, onClose, boards, pendingCount, toast, 
     if (reschedule) rescheduleReminder();
   };
   const defBoard = boards.find((b) => b.id === s.defaultBoardId);
-  const [keyEdit, setKeyEdit] = useState(false);
+  const [keyEdit, setKeyEdit] = useState<AiProvider | null>(null);
   const [, bump] = useState(0);
   useEffect(() => { if (visible) ensureAiAuth()?.then(() => bump((x) => x + 1)); }, [visible]);
+  // ChatGPT and Claude have no free server: they are selected only once there is a key.
+  const pickProvider = async (p: AiProvider) => {
+    if (p !== 'gemini' && !hasUserKey(p)) return setKeyEdit(p);
+    if (p === s.aiProvider) return;
+    await set({ aiProvider: p });
+    void retryAllNow().catch(() => {});
+  };
   const mode = aiMode();
-  const aiSub = mode === 'own' ? t('Свой ключ, без лимитов') : mode === 'proxy' ? t('Бесплатно через сервер Grabbit, 50 постов в день') : mode === 'build' ? `Gemini ${GEMINI_MODELS[0]}` : t('Ключ Gemini не найден в сборке');
+  const aiSub = s.aiProvider !== 'gemini' ? LLM_MODEL[s.aiProvider] : mode === 'own' ? t('Свой ключ, без лимитов') : mode === 'proxy' ? t('Бесплатно через сервер Grabbit, 50 постов в день') : mode === 'build' ? `Gemini ${GEMINI_MODELS[0]}` : t('ИИ не подключён. Добавь ключ в настройках');
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
@@ -99,7 +113,10 @@ export function SettingsScreen({ visible, onClose, boards, pendingCount, toast, 
             <Row label={t('Описывать посты ИИ')} sub={aiSub}>
               <Sw value={s.aiEnabled} onChange={(v) => set({ aiEnabled: v })} />
             </Row>
-            <Row label={t('Свой ключ Gemini')} sub={hasUserKey() ? t('Добавлен · лимиты сняты') : t('Необязательно. Снимает дневной лимит')} onPress={() => setKeyEdit(true)}>
+            <Row label={t('Кто описывает посты')} column sub={s.aiProvider === 'gemini' ? undefined : t('Запросы оплачиваются с твоего счёта {name}. Поиск по смыслу по-прежнему работает через Gemini.', { name: PROVIDERS[s.aiProvider].name })}>
+              <Seg value={s.aiProvider} onChange={(v) => { void pickProvider(v); }} options={[['gemini', 'Gemini'], ['openai', 'ChatGPT'], ['claude', 'Claude']]} />
+            </Row>
+            <Row label={t('Свой ключ {name}', { name: PROVIDERS[s.aiProvider].name })} sub={hasUserKey(s.aiProvider) ? t('Ключ добавлен') : t('Необязательно. Снимает дневной лимит')} onPress={() => setKeyEdit(s.aiProvider)}>
               <Ionicons name="chevron-forward" size={18} color={c.faint} />
             </Row>
             <Row label={t('Язык описаний')} column>
@@ -208,36 +225,51 @@ export function SettingsScreen({ visible, onClose, boards, pendingCount, toast, 
         { label: `✨  ${t('Авто — выбирает ИИ')}${s.defaultBoardId == null ? '  ✓' : ''}`, onPress: () => set({ defaultBoardId: null }) },
         ...boards.map((b) => ({ label: `${b.emoji ?? '📌'}  ${b.name}${s.defaultBoardId === b.id ? '  ✓' : ''}`, onPress: () => set({ defaultBoardId: b.id }) })),
       ]} />
-      <KeyModal visible={keyEdit} has={hasUserKey()} onClose={() => setKeyEdit(false)} onSave={async (k) => {
-        await setUserKey(k); setKeyEdit(false); bump((x) => x + 1);
+      {keyEdit && <KeyModal provider={keyEdit} has={hasUserKey(keyEdit)} onClose={() => setKeyEdit(null)} onSave={async (k) => {
+        if (k && await isKeyRejected(keyEdit, k)) return false;
+        await setUserKey(keyEdit, k);
+        await set({ aiProvider: k ? keyEdit : 'gemini' });
+        setKeyEdit(null); bump((x) => x + 1);
         toast(k ? t('Ключ сохранён') : t('Ключ удалён'));
-        if (k) retryAllNow();
-      }} />
+        void retryAllNow().catch(() => {});
+        return true;
+      }} />}
     </Modal>
   );
 }
 
-function KeyModal({ visible, has, onClose, onSave }: { visible: boolean; has: boolean; onClose: () => void; onSave: (k: string | null) => void }) {
+/** `onSave` resolves to false when the provider rejects the key. */
+function KeyModal({ provider, has, onClose, onSave }: { provider: AiProvider; has: boolean; onClose: () => void; onSave: (k: string | null) => Promise<boolean> }) {
   const c = useColors();
+  const { name, keysUrl, placeholder } = PROVIDERS[provider];
   const [v, setV] = useState('');
-  const [wasVisible, setWasVisible] = useState(visible);
-  if (wasVisible !== visible) {
-    setWasVisible(visible);
-    if (visible) setV('');
-  }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async (k: string | null) => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      if (await onSave(k)) return; // closed by the parent
+      setError(t('{name} не принял этот ключ. Проверь, что он скопирован целиком.', { name }));
+    } catch { setError(t('Не вышло')); }
+    setBusy(false);
+  };
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <Pressable style={styles.keyBack} onPress={onClose}>
         <Pressable style={[styles.keyCard, { backgroundColor: c.elevated }]} onPress={() => {}}>
-          <Text style={{ color: c.text, fontSize: 18, fontWeight: '700' }}>{t('Свой ключ Gemini')}</Text>
-          <Text style={{ color: c.sub, marginTop: 6, lineHeight: 20 }}>{t('Бесплатный ключ можно взять в Google AI Studio. Он хранится только на телефоне в защищённом хранилище, и запросы идут напрямую в Google без лимитов Grabbit.')}</Text>
-          <Pressable onPress={() => Linking.openURL('https://aistudio.google.com/apikey')}><Text style={{ color: c.accent, marginTop: 8, fontWeight: '600' }}>aistudio.google.com/apikey</Text></Pressable>
-          <TextInput value={v} onChangeText={setV} placeholder={has ? t('Ключ сохранён · вставь новый') : 'AIza…'} placeholderTextColor={c.faint}
+          <Text style={{ color: c.text, fontSize: 18, fontWeight: '700' }}>{t('Свой ключ {name}', { name })}</Text>
+          <Text style={{ color: c.sub, marginTop: 6, lineHeight: 20 }}>{provider === 'gemini'
+            ? t('Бесплатный ключ можно взять в Google AI Studio. Он хранится только на телефоне в защищённом хранилище, и запросы идут напрямую в Google без лимитов Grabbit.')
+            : t('Ключ хранится только на телефоне в защищённом хранилище. Тексты и картинки постов для описания идут напрямую в {name}, оплата — с твоего счёта API (подписка на чат не подходит). Поиск по смыслу по-прежнему работает через Gemini.', { name })}</Text>
+          <Pressable onPress={() => Linking.openURL(keysUrl)}><Text style={{ color: c.accent, marginTop: 8, fontWeight: '600' }}>{keysUrl.replace('https://', '')}</Text></Pressable>
+          <TextInput value={v} onChangeText={setV} placeholder={has ? t('Ключ сохранён · вставь новый') : placeholder} placeholderTextColor={c.faint}
             autoCapitalize="none" autoCorrect={false} secureTextEntry style={[styles.keyInput, { color: c.text, backgroundColor: c.card }]} />
+          {!!error && <Text accessibilityLiveRegion="polite" style={{ color: c.accent, marginTop: 8 }}>{error}</Text>}
           <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
-            {has && <SmallBtn label={t('Удалить')} onPress={() => onSave(null)} />}
+            {has && <SmallBtn label={t('Удалить')} onPress={() => { void save(null); }} />}
             <SmallBtn label={t('Отмена')} onPress={onClose} />
-            <SmallBtn label={t('Сохранить')} accent onPress={() => v.trim() && onSave(v.trim())} />
+            <SmallBtn label={busy ? t('Проверяю…') : t('Сохранить')} accent onPress={() => { if (v.trim()) void save(v.trim()); }} />
           </View>
         </Pressable>
       </Pressable>

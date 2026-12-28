@@ -15,7 +15,7 @@ import { postsInBoard, type BoardView } from './src/core/boardView';
 import { extractUrl } from './src/core/url';
 import * as db from './src/db';
 import { onDataChanged } from './src/events';
-import { attachScreenshot, deleteThumb, latestClosedPost, processQueue, reprocessInstagramUnavailable, saveScreenshot, saveShared, semanticSearch, resortMisc, undoResort, type ResortResult } from './src/processor';
+import { attachScreenshot, deleteThumb, latestClosedPost, processQueue, reprocessInstagramUnavailable, saveScreenshot, saveShared, semanticSearch, resortMisc, sortInbox, startQueue, undoResort, type ResortResult } from './src/processor';
 import { cancelPostReminder, ensurePermission, rescheduleReminder, setupNotifications } from './src/reminders';
 import { updateSettings, useSettings } from './src/settings';
 import { DARK, LIGHT, ThemeContext, useColors } from './src/theme';
@@ -24,7 +24,7 @@ import { ActionSheet, haptic, IconBtn, MARK_ICON, markLabel, PromptModal } from 
 import { DetailScreen } from './src/ui/DetailScreen';
 import { BoardFeed } from './src/ui/BoardFeed';
 import { FeedScreen } from './src/ui/FeedScreen';
-import { MiscSorter } from './src/ui/MiscSorter';
+import { InboxSorter, MiscSorter } from './src/ui/MiscSorter';
 import { InboxBoardPicker } from './src/ui/InboxBoardPicker';
 import { FilterSheet } from './src/ui/FilterSheet';
 import { applyFilter, DEFAULT_FILTER, type FeedFilter } from './src/core/filters';
@@ -138,7 +138,7 @@ function Main() {
   // ---------- startup ----------
   useEffect(() => {
     setupNotifications();
-    processQueue().then(rescheduleReminder);
+    startQueue().then(rescheduleReminder);
     cleanupUpdates();
     const updateTimer = setTimeout(() => {
       autoCheck().then((info) => {
@@ -303,6 +303,14 @@ function Main() {
       toast(t('Доска обновлена'));
     } catch { toast(t('Не удалось переместить пост')); }
   };
+  const runInboxSort = async () => {
+    try {
+      const r = await sortInbox();
+      if (r === 'ai-off') toast(t('Включи «Описывать посты ИИ» в настройках'));
+      else if (r === 'no-ai') toast(t('ИИ не подключён. Добавь ключ в настройках'));
+      else await reload();
+    } catch { toast(t('Не удалось разобрать — попробуй позже')); }
+  };
   const displayedBoard = tab === 'boards' ? boardView : null;
   const currentBoard = boards.find((b) => b.id === displayedBoard);
   const inbox = postsInBoard(libraryPosts, 'inbox');
@@ -343,7 +351,8 @@ function Main() {
           <BoardFeed key={displayedBoard} posts={boardPosts} showOverview={displayedBoard !== 'inbox' && currentBoard?.key !== 'misc'} onLongPress={setMarkPost}
             action={displayedBoard === 'inbox' || currentBoard?.key === 'misc' ? { label: t('Выбрать доску'), icon: 'folder-open-outline', onPress: setInboxPicker } : undefined}
             onOpen={openPost} onSwipeDelete={swipeDelete} onRefresh={refreshFeed} refreshing={refreshing}
-            extraHeader={currentBoard?.key === 'misc' ? <MiscSorter posts={boardPosts} onSort={resortMisc} onDone={onResorted} /> : null} />
+            extraHeader={currentBoard?.key === 'misc' ? <MiscSorter posts={boardPosts} onSort={resortMisc} onDone={onResorted} />
+              : displayedBoard === 'inbox' ? <InboxSorter posts={boardPosts} onSort={runInboxSort} /> : null} />
         ) : (
           <BoardsScreen boards={boards} unsortedCount={inbox.length} onOpenBoard={setBoardView} />
         )}

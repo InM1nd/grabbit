@@ -116,7 +116,7 @@ export function DetailScreen({ postId, boards, onClose, toast, onConnectInstagra
       if (result === 'no-source') {
         toast(t('Текст не найден. Добавь транскрипт или полный текст.'));
         setDeepInput(post.id);
-      } else if (result === 'no-ai') toast(t('Нет ключа Gemini в сборке'));
+      } else if (result === 'no-ai') toast(t('ИИ не подключён. Добавь ключ в настройках'));
       else toast(t('Разбор сохранён'));
     } catch { toast(t('Не удалось разобрать — попробуй позже')); }
     finally { setDeepBusy(null); }

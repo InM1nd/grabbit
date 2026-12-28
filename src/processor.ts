@@ -15,7 +15,7 @@ import { getLang, t } from './i18n';
 import { EmbedError, embedText, embedTexts, packVec, rankByVector } from './core/embed';
 
 import { aiMode, getGeminiAuth } from './aiAuth';
-import { canUseGemini } from './core/gemini';
+import { canAnalyze, canUseGemini, type LimitScope } from './core/gemini';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 
 /**
@@ -40,11 +40,12 @@ async function aiImage(uri: string, maxWidth = 1080): Promise<{ mimeType: string
 }
 export const hasApiKey = () => aiMode() !== 'none';
 
-/** Friendly text for our proxy's daily limit. */
-function limitMessage(scope: 'device' | 'global') {
+/** Friendly text for our proxy's limits. */
+function limitMessage(scope: LimitScope) {
+  if (scope === 'burst') return t('Слишком много запросов подряд — продолжу через пару минут');
   return scope === 'device'
-    ? t('Дневной лимит ИИ исчерпан. Пост опишется завтра, или добавь свой ключ Gemini в настройках')
-    : t('Бесплатный ИИ-сервер сегодня перегружен. Пост опишется позже, или добавь свой ключ Gemini в настройках');
+    ? t('Дневной лимит ИИ исчерпан. Пост опишется завтра, или добавь свой ключ ИИ в настройках')
+    : t('Бесплатный ИИ-сервер сегодня перегружен. Пост опишется позже, или добавь свой ключ ИИ в настройках');
 }
 
 export type SaveResult = { status: 'saved' | 'duplicate'; id: number } | { status: 'no-url' };
@@ -177,8 +178,9 @@ async function processOne(post: db.Post) {
     return;
   }
   const auth = await getGeminiAuth();
-  if (!canUseGemini(auth)) {
-    await db.updatePost(p.id, { status: 'error', last_error: t('Нет ключа Gemini в сборке') });
+  if (!canAnalyze(auth)) {
+    // Not a failure of the post: it waits, and adding a key (retryAllNow) or a fixed build picks it up.
+    await db.deferPending(p.id, Date.now() + 3600_000, t('ИИ не подключён. Добавь ключ в настройках'));
     return;
   }
   try {
@@ -215,8 +217,12 @@ async function processOne(post: db.Post) {
     await db.clearEmbedding(p.id); // content changed → (re)embed in backfillEmbeddings()
   } catch (e: any) {
     if (e instanceof AiError && e.limit) {
-      // Not the post's fault: wait for the daily reset without burning attempts.
-      await db.updatePost(p.id, { next_try_at: Date.now() + e.limit.retryAfterSec * 1000 + 60_000, last_error: limitMessage(e.limit.scope) });
+      // Not the post's fault: wait for the reset without burning attempts.
+      await db.deferPending(p.id, Date.now() + e.limit.retryAfterSec * 1000 + (e.limit.scope === 'burst' ? 1000 : 60_000), limitMessage(e.limit.scope));
+      return;
+    }
+    if (e instanceof AiError && e.keyProblem) {
+      await db.deferPending(p.id, Date.now() + 3600_000, t('Ключ ИИ не работает: {e}', { e: e.message }).slice(0, 200));
       return;
     }
     const retryable = e instanceof AiError ? e.retryable : true;
@@ -243,6 +249,23 @@ async function online(): Promise<boolean> {
 export async function reprocess(id: number, refetchMeta = false) {
   await db.updatePost(id, { status: 'pending', next_try_at: 0, attempts: 0, last_error: null, ...(refetchMeta ? { meta_fetched: 0 } : {}) });
   await processQueue(id);
+}
+
+/** App start: first bring back posts that failed only because the installed build had no AI access. */
+export async function startQueue() {
+  await loadSettings();
+  if (canAnalyze(await getGeminiAuth())) await db.requeueNoAiPosts();
+  await processQueue();
+}
+
+/** «Разложить» in the inbox: the queue describes every post without a board and files it. Survives restarts and limits. */
+export async function sortInbox(): Promise<'started' | 'ai-off' | 'no-ai'> {
+  await loadSettings();
+  if (!getSettings().aiEnabled) return 'ai-off';
+  if (!canAnalyze(await getGeminiAuth())) return 'no-ai';
+  await db.requeueInbox();
+  processQueue().catch(() => {});
+  return 'started';
 }
 
 export async function retryAllNow() {
@@ -440,7 +463,7 @@ export async function translateLegacyBoards(): Promise<number> {
   const todo = await db.boardsNeedingTranslation(40);
   if (!todo.length) return 0;
   const auth = await getGeminiAuth();
-  if (!canUseGemini(auth)) return 0;
+  if (!canAnalyze(auth)) return 0;
   lastTranslateTry = Date.now(); // at most one batch every 30 min
   try {
     const tr = await translateBoardNames(todo, auth);
@@ -454,7 +477,7 @@ export async function translateLegacyBoards(): Promise<number> {
 export async function describePostInDepth(post: db.Post, transcript?: string): Promise<'saved' | 'no-source' | 'no-ai'> {
   await loadSettings();
   const auth = await getGeminiAuth();
-  if (!canUseGemini(auth)) return 'no-ai';
+  if (!canAnalyze(auth)) return 'no-ai';
   const supplied = transcript?.trim();
   const source: DetailSource = supplied ? 'transcript' : 'article';
   const text = supplied || (post.platform === 'web' && /^https?:/i.test(post.url) ? await fetchArticleText(post.url) : null);
@@ -469,7 +492,7 @@ export interface ResortProgress { done: number; total: number; moved: number }
 export interface ResortMove { postId: number; from: number | null; to: number }
 export interface ResortResult {
   noAi?: boolean;
-  moved: number; checked: number; left: number; waiting: number; limited: 'device' | 'global' | null;
+  moved: number; checked: number; left: number; waiting: number; limited: LimitScope | null;
   /** What «Вернуть» needs: every move, and boards this run created. */
   moves: ResortMove[]; newBoards: number[];
 }
@@ -489,7 +512,7 @@ async function runMiscSort(onProgress?: (p: ResortProgress) => void): Promise<Re
   const auth = await getGeminiAuth();
   const posts = await db.miscPosts();
   const res: ResortResult = { moved: 0, checked: 0, left: 0, waiting: 0, limited: null, moves: [], newBoards: [] };
-  if (!posts.length || !canUseGemini(auth)) { res.left = posts.length; res.noAi = !!posts.length; return res; }
+  if (!posts.length || !canAnalyze(auth)) { res.left = posts.length; res.noAi = !!posts.length; return res; }
   let boards = await db.aiBoards();
   const batch = posts.slice(0, RESORT_AI_BATCH);
   const report = () => onProgress?.({ done: res.checked, total: batch.length, moved: res.moved });
@@ -545,7 +568,7 @@ async function runMiscSort(onProgress?: (p: ResortProgress) => void): Promise<Re
       }
     } catch (e: any) {
       if (e instanceof AiError && e.limit) { res.limited = e.limit.scope; break; }
-      if (e instanceof AiError && !e.retryable) break;
+      if (e instanceof AiError && e.keyProblem) { res.noAi = true; break; }
       await db.updatePost(post.id, { misc_checked_at: Date.now() }, undefined, { boardId: post.boardId, ready: true });
     }
     res.checked++;

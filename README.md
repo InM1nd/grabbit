@@ -7,7 +7,7 @@ Built with Expo / React Native and TypeScript. UI languages: Russian, English, U
 ## Features
 - Save from the system **Share** menu: links, or screenshots that AI reads for you.
 - Previews from oEmbed, OpenGraph, JSON-LD and embed pages.
-- AI titles, descriptions, tags, board suggestions and semantic search via a small rate-limited proxy (`server/`). You can also use your own Gemini key.
+- AI titles, descriptions, tags, board suggestions and semantic search via a small rate-limited proxy (`server/`). You can also use your own Gemini, ChatGPT or Claude key.
 - Optional Instagram login, only for private posts. It happens on the official instagram.com page, and the session stays on the phone.
 - Boards, search, notes, reminders, JSON export/import, light and dark themes.
 - In-app updates from this repository's GitHub Releases.
